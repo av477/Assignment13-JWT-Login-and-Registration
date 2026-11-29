@@ -1,5 +1,7 @@
 """Database operations for users."""
 
+import re
+import secrets
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -32,6 +34,20 @@ def create_user(db: Session, user_in: UserCreate) -> User:
         raise DuplicateUserError("Username or email already registered") from exc
     db.refresh(user)
     return user
+
+
+def username_from_email(db: Session, email: str) -> str:
+    """Make a free username from an email: "Jane.Doe+x@site.com" -> "jane.doex".
+
+    A short random suffix is added when the name is already taken.
+    """
+    base = re.sub(r"[^a-z0-9_.-]", "", email.split("@", 1)[0].lower())[:40]
+    if len(base) < 3:
+        base = f"{base}user"
+    candidate = base
+    while db.scalar(select(User.id).where(User.username == candidate)) is not None:
+        candidate = f"{base}-{secrets.token_hex(3)}"
+    return candidate
 
 
 def get_user(db: Session, user_id: UUID) -> User | None:

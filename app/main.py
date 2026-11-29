@@ -1,4 +1,9 @@
-"""FastAPI application: calculator page, users and calculations.
+"""FastAPI application: calculator, register and login pages, users and calculations.
+
+Pages: GET / (calculator), GET /register, GET /login.
+Auth:  POST /register and POST /login return a JWT (bad input -> 400,
+       wrong password -> 401). /users/register and /users/login are the
+       older username-based versions and still work.
 
 Calculation routes follow BREAD:
     Browse  GET    /calculations            (optionally ?user_id=...)
@@ -12,7 +17,10 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
@@ -35,6 +43,7 @@ from app.operations.users import (
     create_user,
     get_user,
     get_user_with_calculations,
+    username_from_email,
 )
 from app.schemas import (
     CalculationBase,
@@ -42,6 +51,8 @@ from app.schemas import (
     CalculationRead,
     CalculationResult,
     CalculationUpdate,
+    LoginRequest,
+    RegisterRequest,
     Token,
     UserCalculations,
     UserCreate,
@@ -55,7 +66,22 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 # The tables are created and changed by Alembic migrations
 # ("alembic upgrade head"), not by the app itself.
-app = FastAPI(title="Calculation Model", version="3.0.0")
+app = FastAPI(title="Calculation Model", version="4.0.0")
+
+# The register and login forms answer bad input with 400 Bad Request; the
+# other API routes keep FastAPI's usual 422.
+FORM_ROUTES = {"/register", "/login"}
+BAD_REQUEST_DOC = {400: {"description": "Invalid input (same body as a 422 validation error)"}}
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path in FORM_ROUTES:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": jsonable_encoder(exc.errors())},
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 def calculation_error(exc: CalculationError) -> HTTPException:
@@ -65,6 +91,16 @@ def calculation_error(exc: CalculationError) -> HTTPException:
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def calculator_page(request: Request):
     return templates.TemplateResponse(request, "index.html")
+
+
+@app.get("/register", response_class=HTMLResponse, include_in_schema=False)
+def register_page(request: Request):
+    return templates.TemplateResponse(request, "register.html")
+
+
+@app.get("/login", response_class=HTMLResponse, include_in_schema=False)
+def login_page(request: Request):
+    return templates.TemplateResponse(request, "login.html")
 
 
 @app.get("/health")
@@ -148,6 +184,60 @@ def remove_calculation(calculation_id: UUID, db: Session = Depends(get_db)) -> N
     delete_calculation(db, find_calculation(calculation_id, db))
 
 
+# ----- Register and log in (used by register.html and login.html) --------
+
+
+def issue_token(user: User) -> Token:
+    """A signed JWT for ``user``, plus who it belongs to."""
+    return Token(
+        access_token=create_access_token(user.id),
+        expires_in=get_settings().access_token_expire_minutes * 60,
+        user=UserRead.model_validate(user),
+    )
+
+
+def invalid_credentials(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+@app.post(
+    "/register",
+    response_model=Token,
+    status_code=status.HTTP_201_CREATED,
+    responses={**BAD_REQUEST_DOC, **error_responses(409)},
+)
+def register(form: RegisterRequest, db: Session = Depends(get_db)):
+    """Create an account from an email and password and log it in straight away.
+
+    Bad input (invalid email, weak password, passwords that don't match) gives
+    400, an email or username that is already registered gives 409, and
+    success gives 201 with a JWT. The password is stored only as a bcrypt hash.
+    """
+    user_in = UserCreate(
+        username=form.username or username_from_email(db, form.email),
+        email=form.email,
+        password=form.password,
+    )
+    try:
+        user = create_user(db, user_in)
+    except DuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return issue_token(user)
+
+
+@app.post("/login", response_model=Token, responses={**BAD_REQUEST_DOC, **error_responses(401)})
+def login(form: LoginRequest, db: Session = Depends(get_db)):
+    """Valid email (or username) and password: 200 with a JWT. Otherwise 401."""
+    user = authenticate_user(db, form.email, form.password)
+    if user is None:
+        raise invalid_credentials("Invalid email or password")
+    return issue_token(user)
+
+
 # ----- Users -------------------------------------------------------------
 
 
@@ -175,17 +265,8 @@ def login_user(credentials: UserLogin, db: Session = Depends(get_db)):
     """
     user = authenticate_user(db, credentials.username, credentials.password)
     if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    expires_in = get_settings().access_token_expire_minutes * 60
-    return Token(
-        access_token=create_access_token(user.id),
-        expires_in=expires_in,
-        user=UserRead.model_validate(user),
-    )
+        raise invalid_credentials("Invalid username or password")
+    return issue_token(user)
 
 
 # Declared before /users/{user_id}, otherwise "me" would be read as a user id.
