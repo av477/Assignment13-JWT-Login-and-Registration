@@ -178,3 +178,93 @@ def test_login_with_empty_fields_shows_error(page: Page, server_url):
 
     expect(page.locator("#message")).to_have_text("Error: Please enter a valid email address")
     assert sent == []
+
+
+# ----- Using the stored token for authenticated requests -------------------------
+
+
+def login_in_browser(page: Page, server_url: str, email: str, password: str = PASSWORD):
+    fill_login(page, server_url, email, password)
+    page.click("#login-button")
+    expect(page.locator("#message")).to_have_class("status ok")
+
+
+def test_login_sends_token_to_users_me_and_shows_account(page: Page, server_url):
+    email = new_email()
+    register_via_api(page, server_url, email)
+    fill_login(page, server_url, email, PASSWORD)
+
+    with page.expect_request(lambda r: r.url.endswith("/users/me")) as info:
+        page.click("#login-button")
+
+    # The page itself made the authenticated request with the stored JWT.
+    assert info.value.headers["authorization"] == f"Bearer {stored_token(page)}"
+    expect(page.locator("#account")).to_be_visible()
+    expect(page.locator("#account-name")).to_have_text(
+        f"Logged in as {email.split('@')[0]} ({email})"
+    )
+
+
+def test_register_shows_account_bar(page: Page, server_url):
+    email = new_email()
+    fill_register(page, server_url, email, PASSWORD)
+    page.click("#register-button")
+
+    expect(page.locator("#account-name")).to_contain_text(f"({email})")
+
+
+@pytest.mark.parametrize("path", ["/", "/register", "/login"])
+def test_logged_in_state_survives_reload_and_navigation(page: Page, server_url, path):
+    email = new_email()
+    register_via_api(page, server_url, email)
+    login_in_browser(page, server_url, email)
+
+    page.goto(f"{server_url}{path}")
+
+    expect(page.locator("#account-name")).to_contain_text(f"({email})")
+
+
+def test_logout_clears_token_and_hides_account(page: Page, server_url):
+    email = new_email()
+    register_via_api(page, server_url, email)
+    login_in_browser(page, server_url, email)
+
+    page.click("#logout-button")
+
+    expect(page.locator("#account")).to_be_hidden()
+    assert stored_token(page) is None
+    page.reload()
+    expect(page.locator("#account")).to_be_hidden()
+
+
+def test_invalid_stored_token_is_rejected_and_cleared(page: Page, server_url):
+    page.goto(f"{server_url}/login")
+    page.evaluate("() => localStorage.setItem('access_token', 'not-a-real-jwt')")
+
+    with page.expect_response(lambda r: r.url.endswith("/users/me")) as info:
+        page.reload()
+
+    assert info.value.status == 401
+    expect(page.locator("#account")).to_be_hidden()
+    page.wait_for_function("() => localStorage.getItem('access_token') === null")
+
+
+def test_no_token_means_no_account_request(page: Page, server_url):
+    sent = track_requests(page, "/users/me")
+    page.goto(f"{server_url}/login")
+
+    expect(page.locator("#account")).to_be_hidden()
+    assert sent == []
+
+
+def test_failed_login_hides_previous_account(page: Page, server_url):
+    email = new_email()
+    register_via_api(page, server_url, email)
+    login_in_browser(page, server_url, email)
+
+    page.fill("#password", "Wrong1234")
+    page.click("#login-button")
+
+    expect(page.locator("#message")).to_have_text("Error: Invalid email or password")
+    expect(page.locator("#account")).to_be_hidden()
+    assert stored_token(page) is None

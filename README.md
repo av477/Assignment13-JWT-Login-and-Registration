@@ -43,6 +43,7 @@ calculation routes), which all still work.
 | `/login`: valid credentials → JWT, invalid → **401 Unauthorized** | `POST /login` in [app/main.py](app/main.py) |
 | `register.html`: email, password, confirm password, client-side checks, success message / stored JWT | [app/templates/register.html](app/templates/register.html), served at `GET /register` |
 | `login.html`: email, password, minimal checks, success message / stored JWT | [app/templates/login.html](app/templates/login.html), served at `GET /login` |
+| Stored JWT used for authenticated requests | every page calls `GET /users/me` with `Authorization: Bearer <token>` and shows *Logged in as …* with a **Log out** button ([app/templates/base.html](app/templates/base.html)) |
 | Playwright positive tests: register with valid data, login with correct credentials | [tests/e2e/test_auth_pages.py](tests/e2e/test_auth_pages.py) |
 | Playwright negative tests: short password, wrong password → 401 | [tests/e2e/test_auth_pages.py](tests/e2e/test_auth_pages.py) |
 | CI: start DB + server, run Playwright, push to Docker Hub only if everything passes | [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml) |
@@ -142,6 +143,23 @@ small JavaScript helpers) with the calculator page.
   *Login successful. Welcome back, …!* message is shown.
 - On **401** the stored token is cleared and *Invalid email or password* is shown.
 
+### Using the token: "Logged in as …" bar and Log out
+
+Every page (calculator, register and login) shares the same token handling in
+[app/templates/base.html](app/templates/base.html):
+
+1. When a page loads and a JWT is in `localStorage`, it calls the protected
+   **`GET /users/me`** route with the header `Authorization: Bearer <token>`.
+2. **200:** the page shows *Logged in as `username` (`email`)* at the top. This also
+   happens right after a successful login or registration.
+3. **401** (expired, invalid or tampered token): the token is removed from
+   `localStorage` and the bar is hidden, so the user has to log in again.
+4. **Log out** removes the token and hides the bar. A failed login also clears any
+   previously stored token.
+
+The `authFetch()` helper adds the Bearer header to any request, so new protected
+features can reuse it.
+
 > `localStorage` keeps the example simple. Any script on the page can read it, so a
 > production app would also need protection against cross-site scripting or would use
 > an HttpOnly cookie instead.
@@ -169,6 +187,18 @@ don't depend on each other.
 | Register with a short password | the page shows *Password must be at least 8 characters*, marks the field invalid, sends **no** request, and stores no token |
 | Server rejects a short password | calling `POST /register` directly (skipping the page) returns **400** for the `password` field |
 | Login with a wrong password | the server answers **401**, *Invalid email or password* is shown, no token is stored |
+
+**Token handling**
+
+| Test | What it checks |
+|---|---|
+| Login uses the token | after login the page itself calls `GET /users/me` with `Authorization: Bearer <stored token>` and shows *Logged in as …* |
+| Register uses the token | after registering the bar shows the new account |
+| Stays logged in | after a reload, and on the calculator, register and login pages |
+| Log out | the token is removed from `localStorage` and the bar stays hidden after a reload |
+| Invalid stored token | `/users/me` answers 401, the page clears the token and hides the bar |
+| No token | the page doesn't call `/users/me` at all |
+| Failed login after a successful one | the old token is cleared and the bar is hidden |
 
 **Extra cases:** invalid email, weak password, mismatched passwords, an already-registered
 email (409 shown on the page), an unknown email at login, and an empty login form.
@@ -407,8 +437,11 @@ pytest tests/unit tests/integration --cov=app --cov-fail-under=90
 4. Register with a valid email and a password like `Secret123`: *Registration successful!*
 5. Open **http://localhost:8000/login** and log in with a wrong password:
    *Invalid email or password*.
-6. Log in with the right password: *Login successful*.
-7. Check the token in DevTools → **Application → Local Storage → `access_token`**.
+6. Log in with the right password: *Login successful*, and *Logged in as …* appears at
+   the top. It stays there when you reload or open the calculator page.
+7. Check the token in DevTools → **Application → Local Storage → `access_token`**. In the
+   **Network** tab, the `users/me` request carries `Authorization: Bearer …`.
+8. Click **Log out**: the bar disappears and `access_token` is removed.
 
 ### With Swagger UI (http://localhost:8000/docs)
 
@@ -488,7 +521,7 @@ Supported types: `Add`, `Sub`, `Multiply`, `Divide`.
 │   ├── operations/          # Database operations (create_user, authenticate_user, ...)
 │   ├── schemas/             # Pydantic schemas (RegisterRequest, LoginRequest, Token, ...)
 │   └── templates/
-│       ├── base.html        # Shared layout, styles and JS helpers
+│       ├── base.html        # Shared layout, styles, JS helpers, /users/me bar + Log out
 │       ├── register.html    # Registration page
 │       ├── login.html       # Login page
 │       └── index.html       # Calculator page

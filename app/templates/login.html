@@ -54,10 +54,12 @@
             });
             if (response.ok) {
                 saveToken(body.access_token);
+                await refreshAccount();   // uses the new token on GET /users/me
                 password.value = "";
                 show(message, `Login successful. Welcome back, ${body.user.username}!`, "ok");
             } else if (response.status === 401) {
                 clearToken();
+                await refreshAccount();   // hides the "Logged in as" bar
                 show(message, "Error: Invalid email or password", "error");
             } else {
                 show(message, `Error: ${errorMessage(body)}`, "error");

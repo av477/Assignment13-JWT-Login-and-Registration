@@ -75,6 +75,7 @@
             });
             if (response.status === 201) {
                 saveToken(body.access_token);
+                await refreshAccount();   // uses the new token on GET /users/me
                 form.reset();
                 show(message, `Registration successful! You are logged in as ${body.user.email}.`, "ok");
             } else {
