@@ -10,8 +10,11 @@ WORKDIR /app
 # Run as an unprivileged user instead of root.
 RUN groupadd --system app && useradd --system --gid app --home /app app
 
+# Install every Debian security fix released since the base image was built
+# (e.g. zlib1g, libzstd1), so the Trivy scan in CI doesn't fail on OS packages
+# that already have a fixed version.
 RUN apt-get update \
-    && apt-get install --only-upgrade -y zlib1g \
+    && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
