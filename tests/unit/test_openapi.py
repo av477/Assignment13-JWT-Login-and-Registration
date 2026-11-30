@@ -36,6 +36,8 @@ ROUTES = [
     ("patch", "/calculations/{calculation_id}", "CalculationUpdate", "200", "CalculationRead",
      {"404", "422"}),
     ("delete", "/calculations/{calculation_id}", None, "204", None, {"404", "422"}),
+    ("post", "/register", "RegisterRequest", "201", "Token", {"400", "409", "422"}),
+    ("post", "/login", "LoginRequest", "200", "Token", {"400", "401", "422"}),
     ("post", "/users/register", "UserCreate", "201", "UserRead", {"409", "422"}),
     ("post", "/users/login", "UserLogin", "200", "Token", {"401", "422"}),
     ("get", "/users/me", None, "200", "UserRead", {"401"}),
@@ -52,7 +54,8 @@ def test_route_is_documented(spec, method, path, request_body, code, response, e
     assert schema_name(json_schema(body) if body else None) == request_body
     assert schema_name(json_schema(operation["responses"][code])) == response
     assert set(operation["responses"]) - {code} == errors
-    for error in errors - {"422"}:
+    # 400 and 422 carry the validation-error list; the others carry {"detail": "..."}.
+    for error in errors - {"400", "422"}:
         assert schema_name(json_schema(operation["responses"][error])) == "ErrorMessage"
 
 

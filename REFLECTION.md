@@ -1,12 +1,12 @@
-# Reflection: User & Calculation Routes with Integration Testing
+# Reflection: JWT Login & Registration with Playwright E2E Tests
 
-## Module 12 reflection
+## Module 13 reflection
 
-Module 12 connected the pieces I built in Modules 10 and 11 into a working API. My existing User and Calculation SQLAlchemy models needed almost no changes: the registration route passes a validated `UserCreate` to my `create_user` function, and the calculation routes reuse the polymorphic `Calculation.create` factory, so Add, Sub, Multiply and Divide each compute their own result. Because my Pydantic schemas already defined valid input, they translated directly into route-level behaviour. FastAPI rejects bad data with a 422 before any database code runs, and `CalculationRead` and `UserRead` control exactly what each response contains.
+Module 13 put a front end on the authentication I built in Module 12. The new `POST /register` route takes an email and password, validates them with a Pydantic `RegisterRequest` schema, hashes the password with bcrypt and stores the user, then returns a signed JWT so the user is logged in straight away. `POST /login` checks the password against the stored hash and returns a JWT, or a 401 Unauthorized with the same "Invalid email or password" message whether the email is unknown or the password is wrong, so the response doesn't reveal which accounts exist. Most of the work reused code I already had: `create_user`, `authenticate_user` and `create_access_token` needed no changes, which showed me the value of keeping database operations separate from routes.
 
-Integration testing with `pytest` showed me these endpoints stay reliable. My tests call every route through FastAPI's `TestClient`, then read the PostgreSQL tables back with plain SQL to confirm that rows are really created, updated and deleted, and that invalid requests store nothing. Docker Compose runs the same PostgreSQL 17 database locally that GitHub Actions starts as a service, so a passing test means the same thing on my laptop and in CI.
+The `register.html` and `login.html` pages check input in the browser before sending anything: email format, a minimum password length of 8, the same strength rule as the server (an uppercase letter, a lowercase letter and a digit) and matching passwords. On success they show a message and store the JWT in `localStorage`; on failure they show the server's error. I also moved the shared styles, navigation and JavaScript helpers into a Jinja `base.html` template, so the calculator, register and login pages look the same without copying code three times.
 
-For security, passwords are stored only as bcrypt hashes and verified with a hash check at login, which then issues a signed JWT that expires after 30 minutes. `/users/me` rejects missing or invalid tokens with a 401, and no response ever includes a password hash. The main gap I found is ownership: the calculation routes don't yet check that the logged-in user owns a calculation, so requiring a token there and comparing user IDs is my next improvement.
+Playwright made me test the application the way a user experiences it. My tests open the real pages in Chromium, fill in the form fields, click the buttons and check what appears on screen, but they also check what happened behind it: the HTTP status the server returned (201, 200, 409 or 401), the token saved in `localStorage`, and that the stored token is accepted by the protected `/users/me` route. For the short-password case I recorded the browser's network requests to prove the page showed its error *without* calling the server, and a second test confirms the server still rejects the same password with a 400 for anyone who skips the page. In GitHub Actions these browser tests run against a real PostgreSQL service and a uvicorn server, and the Docker image is pushed to Docker Hub only if every test passes.
 
 ---
 
@@ -14,35 +14,16 @@ For security, passwords are stored only as bcrypt hashes and verified with a has
 
 ## What I learned
 
-This assignment turned a calculation model into a complete, tested web API. I learned how
-to build **user registration and login** in FastAPI: storing only bcrypt password hashes,
-checking a password against its hash at login, and issuing a signed **JWT** that protects
-routes such as `/users/me`. I also implemented full **BREAD** routes for calculations and
-saw how Pydantic schemas (`CalculationCreate`, `CalculationRead`) define exactly what goes
-in and comes out of the API. FastAPI then documents everything automatically in `/docs`
-and `/redoc`.
+This assignment showed me that **client-side and server-side validation do different jobs**. The checks in the browser give the user fast, friendly feedback and avoid pointless requests, but anyone can bypass a web page and call the API directly, so the server has to enforce the same rules. Testing both layers separately, the page with Playwright and the API with integration tests, made sure neither one depends on the other.
 
-On the testing side, I learned that **integration tests are most convincing when they check
-the database directly**. After each API call my tests read the rows back with plain SQL, to
-confirm that a user was stored with a hashed password, that a calculation was created,
-updated and deleted, and that invalid requests returned the right status code and error
-message without saving anything. Running these tests against a real PostgreSQL service in
-GitHub Actions showed me how CI catches problems before they reach production.
+I also learned how **JWT-based login works from the browser's side**. The server stays stateless: it signs a token containing the user's id and an expiry time, and the page keeps that token and sends it back as `Authorization: Bearer <token>`. Storing it in `localStorage` is simple, but I now understand the trade-off: any script running on the page can read it, so a real application would need protection against cross-site scripting or would use an HttpOnly cookie instead.
+
+Finally, writing end-to-end tests taught me to **make each test independent**. All the browser tests share one database during a run, so every test registers its own unique email address. That way the tests can run in any order and a leftover user from one test never makes another one fail.
 
 ## A challenge I resolved
 
-The hardest problem appeared after every test was already passing. The CI pipeline still
-failed, and no Docker image was pushed to Docker Hub. The failing step was the **Trivy
-security scan**: the version of PyJWT I had added for login tokens (2.10.1) had six known
-vulnerabilities, one of them a **critical authentication bypass**. Because the pipeline
-blocks any image with fixable HIGH or CRITICAL issues, the deployment stopped.
+The assignment asked for a **400 Bad Request** when registration input is invalid, but FastAPI answers every validation error with **422 Unprocessable Content** by default. Changing that globally would have broken the existing calculation routes and the dozens of integration tests from earlier modules that expect 422. I solved it with a custom `RequestValidationError` handler that returns 400 only for the `/register` and `/login` routes and passes everything else to FastAPI's normal handler. I then updated the OpenAPI tests so `/docs` lists the 400 response for those two routes.
 
-To resolve it, I read Trivy's report to find which package and versions were affected,
-upgraded PyJWT to a patched release (2.15.1), and reran the unit and integration tests to
-make sure the token code still worked. I also confirmed that the vulnerability database
-lists no known issues for the new version.
+A second problem was that the registration page only asks for an email and password, while my `users` table requires a unique username. Instead of changing the database, I made the username optional in the new schema and generate one from the part of the email before the "@" (`jane.doe@example.com` becomes `jane.doe`), adding a short random suffix if that name is already taken. Integration tests cover each case: the generated name, a taken name, a very short name and an explicitly chosen username.
 
-This taught me that **passing tests don't mean an application is safe to release**.
-Dependencies, especially security libraries, need to be scanned and kept up to date, and
-having that check built into the CI/CD pipeline is what stopped a vulnerable image from
-being published.
+This taught me that **a new requirement doesn't have to break old behaviour**. By keeping the change small and targeted, and by having tests from earlier modules that would catch any regression, I could add the new routes and pages while every earlier route and test kept working unchanged.
